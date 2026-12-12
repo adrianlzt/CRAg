@@ -6,7 +6,7 @@ WORKDIR /app
 
 # It's recommended to use a requirements.txt file for production.
 # For now, we install dependencies directly.
-RUN pip install --no-cache-dir fastapi uvicorn[standard] SQLAlchemy aiosqlite python-multipart
+RUN pip install --no-cache-dir fastapi uvicorn[standard] SQLAlchemy aiosqlite python-multipart cryptography greenlet
 
 # Copy the backend application code into the container.
 # This assumes the Docker build context is the project root.

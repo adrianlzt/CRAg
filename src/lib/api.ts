@@ -1,33 +1,45 @@
 import { AppState, Photo, Annotation } from '../types';
+import { authHeaders, signOut } from './auth';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
-export async function listProjects() {
-  const response = await fetch(`${API_URL}/projects`);
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function request(url: string, init: RequestInit, fallback: string) {
+  const sent = authHeaders();
+  const response = await fetch(url, { ...init, headers: { ...sent, ...(init.headers || {}) } });
   if (!response.ok) {
-    const errorData = await response.json().catch(() => ({ message: 'Failed to fetch projects' }));
-    throw new Error(errorData.message);
+    const errorData = await response.json().catch(() => ({}));
+    // A token that was sent and refused is of no use any more.
+    if (response.status === 401 && sent.Authorization) signOut();
+    throw new ApiError(errorData.detail || errorData.message || fallback, response.status);
   }
   return response.json();
 }
 
+export async function listProjects() {
+  return request(`${API_URL}/projects`, {}, 'Failed to fetch projects');
+}
+
 export async function getProject(projectId: string) {
-  const response = await fetch(`${API_URL}/projects/${projectId}`);
-  if (!response.ok) {
-    const errorData = await response.json().catch(() => ({ message: `Failed to fetch project ${projectId}` }));
-    throw new Error(errorData.message);
-  }
-  return response.json();
+  return request(`${API_URL}/projects/${encodeURIComponent(projectId)}`, {}, `Failed to fetch project ${projectId}`);
 }
 
 type ProjectPayload = {
   projectName: string;
   projectDescription: string;
+  public: boolean;
   photos: (Omit<Photo, 'file' | 'url'> & { url?: string })[];
   annotations: Annotation[];
 };
 
-export async function saveProject(state: AppState, projectId: string | null) {
+export async function saveProject(state: AppState, projectId: string | null, isPublic = false) {
   const formData = new FormData();
 
   const newPhotos: Photo[] = [];
@@ -46,6 +58,7 @@ export async function saveProject(state: AppState, projectId: string | null) {
   const projectPayload: ProjectPayload = {
     projectName: state.projectName,
     projectDescription: state.projectDescription,
+    public: isPublic,
     annotations: state.annotations,
     photos: [
       ...existingPhotos,
@@ -61,19 +74,9 @@ export async function saveProject(state: AppState, projectId: string | null) {
   });
 
   const url = projectId
-    ? `${API_URL}/projects/${projectId}`
+    ? `${API_URL}/projects/${encodeURIComponent(projectId)}`
     : `${API_URL}/projects`;
   const method = projectId ? 'PUT' : 'POST';
 
-  const response = await fetch(url, {
-    method,
-    body: formData,
-  });
-
-  if (!response.ok) {
-    const errorData = await response.json().catch(() => ({ message: 'Failed to save project' }));
-    throw new Error(errorData.message);
-  }
-
-  return response.json();
+  return request(url, { method, body: formData }, 'Failed to save project');
 }

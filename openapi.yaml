@@ -2,7 +2,13 @@ openapi: 3.0.3
 info:
   title: Climbing Route Editor API
   version: 1.0.0
-  description: API for saving and loading climbing route projects.
+  description: |
+    API for saving and loading climbing route projects.
+
+    Projects belong to an 8a.nu user and are private unless marked public. The caller is identified by
+    `Authorization: Bearer <token>`, a token signed by the 8a.nu proxy (see README, "Accounts"). Listing returns the
+    caller's projects plus the ones without an owner; creating and updating need the token (401 without it, 403 on
+    somebody else's project); reading a private project needs its owner.
 
 paths:
   /api/projects:
@@ -150,6 +156,13 @@ components:
           type: string
           format: date-time
           description: The last time the project was updated.
+        owner:
+          type: string
+          nullable: true
+          description: 8a.nu user slug of the owner; null for projects saved before accounts existed.
+        public:
+          type: boolean
+          description: Whether anyone with the id can read it.
       required:
         - id
         - name
@@ -176,6 +189,19 @@ components:
         updatedAt:
           type: string
           format: date-time
+        owner:
+          type: string
+          nullable: true
+          description: 8a.nu user slug of the owner; null for projects saved before accounts existed.
+        ownerName:
+          type: string
+          nullable: true
+        public:
+          type: boolean
+          description: Whether anyone with the id can read it. Sent in the project JSON when saving.
+        mine:
+          type: boolean
+          description: Whether the caller is the owner.
       required:
         - id
         - projectName

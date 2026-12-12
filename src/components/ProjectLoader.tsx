@@ -8,6 +8,8 @@ interface ProjectSummary {
   id: string;
   name: string;
   updatedAt: string;
+  owner?: string | null;
+  public?: boolean;
 }
 
 interface ProjectLoaderProps {
@@ -82,6 +84,8 @@ export const ProjectLoader: React.FC<ProjectLoaderProps> = ({ isOpen, onClose, o
                     <p className="font-medium">{project.name}</p>
                     <p className="text-sm text-slate-400">
                       Last updated: {new Date(project.updatedAt).toLocaleDateString()}
+                      {' · '}
+                      {!project.owner ? 'no owner yet (save it to make it yours)' : project.public ? 'public' : 'private'}
                     </p>
                   </div>
                 </div>

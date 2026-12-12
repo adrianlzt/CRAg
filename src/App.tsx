@@ -9,12 +9,32 @@ import { RouteDescription } from './components/RouteDescription';
 import { ProjectImporter } from './components/ProjectImporter';
 import { ProjectLoader } from './components/ProjectLoader';
 import { Button } from './components/ui/button';
-import { Upload, Redo, Undo, FilePlus, Menu, Save, FolderOpen } from 'lucide-react';
+import { Switch } from './components/ui/switch';
+import { Upload, Redo, Undo, FilePlus, Menu, Save, FolderOpen, LogIn, LogOut, Link2 } from 'lucide-react';
+import { get, set, del } from 'idb-keyval';
 import { useAppState } from './hooks/useAppState';
 import { exportAsImage } from './lib/image-export';
-import { saveProject, getProject } from './lib/api';
+import { saveProject, getProject, ApiError } from './lib/api';
+import { consumeTokenFromUrl, getUser, signIn, signOut, CragUser } from './lib/auth';
 import { Photo, Annotation, HoldType } from './types';
 import './index.css';
+
+// The cloud project the local work belongs to, kept across reloads (so saving again updates it instead of creating
+// a duplicate) and mirrored in the URL (?project=<id>), which is the permanent link to it.
+const CLOUD_KEY = 'cloud-project';
+interface CloudMeta {
+  id: string;
+  public: boolean;
+  owner: string | null;
+}
+
+function setUrlProject(id: string | null) {
+  const url = new URL(window.location.href);
+  if (id) url.searchParams.set('project', id); else url.searchParams.delete('project');
+  window.history.replaceState({}, document.title, url.pathname + url.search + url.hash);
+}
+
+consumeTokenFromUrl();
 
 function App() {
   const {
@@ -41,6 +61,19 @@ function App() {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isProjectLoaderOpen, setIsProjectLoaderOpen] = useState(false);
   const [projectId, setProjectId] = useState<string | null>(null);
+  const [isPublic, setIsPublic] = useState(false);
+  const [cloudOwner, setCloudOwner] = useState<string | null>(null);
+  const [user, setUser] = useState<CragUser | null>(() => getUser());
+  const [isSaving, setIsSaving] = useState(false);
+  const startedRef = useRef(false);
+
+  const rememberCloud = useCallback((meta: CloudMeta | null) => {
+    setProjectId(meta ? meta.id : null);
+    setIsPublic(meta ? meta.public : false);
+    setCloudOwner(meta ? meta.owner : null);
+    setUrlProject(meta ? meta.id : null);
+    (meta ? set(CLOUD_KEY, meta) : del(CLOUD_KEY)).catch((e) => console.error('Could not remember the cloud project', e));
+  }, []);
 
   const loadProjectDataIntoState = useCallback(async (projectData: any) => {
     const photosWithFiles = await Promise.all(projectData.photos.map(async (p: Omit<Photo, 'file'> & { url: string }) => {
@@ -55,13 +88,68 @@ function App() {
       photos: photosWithFiles,
       annotations: projectData.annotations,
     });
-    updateState({ projectDescription: projectData.projectDescription });
-    setProjectId(projectData.id);
-  }, [handleProjectImport, updateState]);
+    updateState({ projectDescription: projectData.projectDescription || '' });
+    rememberCloud({ id: projectData.id, public: !!projectData.public, owner: projectData.owner ?? null });
+  }, [handleProjectImport, updateState, rememberCloud]);
 
-  const handleSaveProject = async () => {
+  // Opens a cloud project. A private one needs its owner signed in: offers the round trip to 8a.nu.
+  const openCloudProject = useCallback(async (id: string): Promise<boolean> => {
+    try {
+      const projectData = await getProject(id);
+      await loadProjectDataIntoState(projectData);
+      return true;
+    } catch (error) {
+      setUser(getUser());
+      if (error instanceof ApiError && error.status === 401) {
+        if (window.confirm(`${error.message}\n\nSign in with 8a.nu now?`)) signIn();
+      } else {
+        toast({ title: 'Error Loading Project', description: (error as Error).message, variant: 'destructive' });
+      }
+      return false;
+    }
+  }, [loadProjectDataIntoState]);
+
+  // On startup: the project in the URL (?project=<id>) if it isn't the one already on this device; otherwise the
+  // local work goes on, linked to the cloud project it was saved as.
+  useEffect(() => {
+    if (isLoading || startedRef.current) return;
+    startedRef.current = true;
+    (async () => {
+      const meta: CloudMeta | undefined = await get(CLOUD_KEY).catch(() => undefined);
+      const wanted = new URLSearchParams(window.location.search).get('project');
+      if (wanted && (!meta || meta.id !== wanted)) {
+        const replace = state.photos.length === 0 ||
+          window.confirm('Open the linked project? It replaces the one on this device: save or export it first if you want to keep it.');
+        if (replace && await openCloudProject(wanted)) return;
+        if (!replace) setUrlProject(meta ? meta.id : null);
+      }
+      if (meta) {
+        setProjectId(meta.id);
+        setIsPublic(!!meta.public);
+        setCloudOwner(meta.owner ?? null);
+        if (!wanted) setUrlProject(meta.id);
+      }
+    })();
+  }, [isLoading]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleSaveProject = async (publicOverride?: boolean) => {
+    const me = getUser();
+    setUser(me);
+    if (!me) {
+      if (window.confirm('Saving to the cloud needs your 8a.nu account. Sign in now? Your work stays on this device meanwhile.')) signIn();
+      return;
+    }
+    // Somebody else's public project: it can't be overwritten, a copy of your own is saved instead.
+    const foreign = !!projectId && !!cloudOwner && cloudOwner !== me.slug;
+    if (foreign && !window.confirm('This project belongs to another user. Save your own copy?')) return;
+    const makePublic = foreign ? false : (publicOverride ?? isPublic);
+    setIsSaving(true);
     try {
       const processedPhotos = await Promise.all(state.photos.map(async (photo) => {
+        // A copy uploads every photo again.
+        if (foreign && !photo.url.startsWith('blob:')) {
+          return { ...photo, url: URL.createObjectURL(photo.file) };
+        }
         // If photo url is a relative path, it's a sample photo that needs to be uploaded.
         // Fetch it, create a blob and a file, and generate a blob URL.
         if (!photo.url.startsWith('blob:') && !photo.url.startsWith('http')) {
@@ -74,38 +162,51 @@ function App() {
       }));
       const stateToSave = { ...state, photos: processedPhotos };
 
-      const savedProject = await saveProject(stateToSave, projectId);
+      const savedProject = await saveProject(stateToSave, foreign ? null : projectId, makePublic);
       await loadProjectDataIntoState(savedProject);
       toast({
         title: "Project Saved",
-        description: "Your project has been saved to the cloud.",
+        description: savedProject.public
+          ? "Saved to the cloud. Public: anyone with the link can see it."
+          : "Saved to the cloud. Private: only you can open it.",
       });
     } catch (error) {
-      toast({
-        title: "Error Saving Project",
-        description: (error as Error).message,
-        variant: "destructive",
-      });
+      setUser(getUser());
+      if (error instanceof ApiError && error.status === 401) {
+        if (window.confirm(`${error.message}\n\nSign in with 8a.nu now?`)) signIn();
+      } else {
+        toast({
+          title: "Error Saving Project",
+          description: (error as Error).message,
+          variant: "destructive",
+        });
+      }
+    } finally {
+      setIsSaving(false);
     }
   };
 
   const handleLoadProject = async (id: string) => {
+    if (await openCloudProject(id)) setIsProjectLoaderOpen(false);
+  };
+
+  const handlePublicChange = (value: boolean) => {
+    setIsPublic(value);
+    // An already saved project changes right away; a new one, when it is first saved.
+    if (projectId && state.photos.length > 0) handleSaveProject(value);
+  };
+
+  const handleCopyLink = async () => {
+    const link = `${window.location.origin}${window.location.pathname}?project=${projectId}`;
     try {
-      const projectData = await getProject(id);
-      await loadProjectDataIntoState(projectData);
-      setIsProjectLoaderOpen(false);
-      toast({
-        title: "Project Loaded",
-        description: `Project "${projectData.projectName}" has been loaded.`,
-      });
-    } catch (error) {
-      toast({
-        title: "Error Loading Project",
-        description: (error as Error).message,
-        variant: "destructive",
-      });
+      await navigator.clipboard.writeText(link);
+      toast({ title: 'Link copied', description: isPublic ? 'Anyone with it can see this project.' : 'The project is private: only you can open it.' });
+    } catch {
+      window.prompt('Link to this project', link);
     }
   };
+
+  const isForeign = !!projectId && !!cloudOwner && !!user && cloudOwner !== user.slug;
 
   const handleExportAsImage = useCallback(async () => {
     await exportAsImage(state, toast);
@@ -229,7 +330,7 @@ function App() {
                       if (projectDescription) {
                         updateState({ projectDescription });
                       }
-                      setProjectId(null);
+                      rememberCloud(null);
                     }}
                     onExportAsImage={handleExportAsImage}
                   />
@@ -238,7 +339,7 @@ function App() {
                     className="w-full mt-4"
                     onClick={() => {
                       handleNewProject();
-                      setProjectId(null);
+                      rememberCloud(null);
                     }}
                   >
                     <FilePlus className="mr-2 h-4 w-4" />
@@ -246,24 +347,68 @@ function App() {
                   </Button>
                 </div>
 
-                <div className="bg-slate-800/50 rounded-xl p-4 border border-slate-700/50">
-                  <h2 className="text-lg font-semibold mb-4 text-orange-400">Cloud Storage</h2>
-                  <div className="flex flex-col space-y-2">
-                    <Button
-                      onClick={handleSaveProject}
-                      disabled={!currentPhoto}
-                    >
-                      <Save className="mr-2 h-4 w-4" /> Save Project
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      onClick={() => setIsProjectLoaderOpen(true)}
-                    >
-                      <FolderOpen className="mr-2 h-4 w-4" /> Load Project
-                    </Button>
-                  </div>
-                </div>
+              </>
+            )}
 
+            <div className="bg-slate-800/50 rounded-xl p-4 border border-slate-700/50">
+              <h2 className="text-lg font-semibold mb-4 text-orange-400">Cloud Storage</h2>
+              <div className="flex flex-col space-y-2">
+                {user ? (
+                  <div className="flex items-center justify-between text-sm text-slate-300">
+                    <span className="truncate">Signed in as <b>{user.name}</b></span>
+                    <button
+                      className="ml-2 flex items-center text-slate-400 hover:text-white"
+                      title="Sign out"
+                      onClick={() => { signOut(); setUser(null); }}
+                    >
+                      <LogOut className="h-4 w-4" />
+                    </button>
+                  </div>
+                ) : (
+                  <Button variant="secondary" onClick={() => signIn()}>
+                    <LogIn className="mr-2 h-4 w-4" /> Sign in with 8a.nu
+                  </Button>
+                )}
+                <Button
+                  onClick={() => handleSaveProject()}
+                  disabled={!currentPhoto || isSaving}
+                >
+                  <Save className="mr-2 h-4 w-4" /> {isSaving ? 'Saving…' : isForeign ? 'Save as my copy' : 'Save Project'}
+                </Button>
+                <Button
+                  variant="secondary"
+                  onClick={() => setIsProjectLoaderOpen(true)}
+                >
+                  <FolderOpen className="mr-2 h-4 w-4" /> Load Project
+                </Button>
+                {!isForeign && (
+                  <div className="flex items-center justify-between pt-2 text-sm text-slate-300">
+                    <span>
+                      Public
+                      <span className="block text-xs text-slate-400">
+                        {isPublic ? 'Anyone with the link can see it.' : 'Private: only you can open it.'}
+                      </span>
+                    </span>
+                    <Switch
+                      checked={isPublic}
+                      onCheckedChange={handlePublicChange}
+                      disabled={isSaving}
+                      className="data-[state=checked]:bg-orange-500 data-[state=unchecked]:bg-slate-600"
+                    />
+                  </div>
+                )}
+                {isForeign && (
+                  <p className="text-xs text-slate-400">A public project of another user: saving keeps your own copy.</p>
+                )}
+                {projectId && (
+                  <Button variant="ghost" className="justify-start px-0 text-slate-300" onClick={handleCopyLink}>
+                    <Link2 className="mr-2 h-4 w-4" /> Copy link to this project
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            {currentPhoto && (
                 <div className="bg-slate-800/50 rounded-xl p-4 border border-slate-700/50">
                   <h2 className="text-lg font-semibold mb-4 text-orange-400">Instructions</h2>
                   <div className="text-sm text-slate-300 space-y-2">
@@ -276,7 +421,6 @@ function App() {
                     </ul>
                   </div>
                 </div>
-              </>
             )}
           </div>
         </div>
@@ -319,7 +463,7 @@ function App() {
                     if (projectDescription) {
                       updateState({ projectDescription });
                     }
-                    setProjectId(null);
+                    rememberCloud(null);
                   }}>
                     {(importProject) => (
                       <Button onClick={importProject} variant="secondary">
