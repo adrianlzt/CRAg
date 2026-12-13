@@ -51,6 +51,16 @@ export async function listProjects() {
   return request(`${API_URL}/projects`, {}, 'Failed to fetch projects');
 }
 
+export async function deleteProject(projectId: string) {
+  const sent = authHeaders();
+  const response = await fetch(`${API_URL}/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE', headers: sent });
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({}));
+    if (response.status === 401 && sent.Authorization) signOut();
+    throw new ApiError(errorData.detail || errorData.message || 'Failed to delete the project', response.status);
+  }
+}
+
 export async function getProject(projectId: string) {
   return request(`${API_URL}/projects/${encodeURIComponent(projectId)}`, {}, `Failed to fetch project ${projectId}`);
 }

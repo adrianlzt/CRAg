@@ -593,6 +593,11 @@ function App() {
         isOpen={isProjectLoaderOpen}
         onClose={() => setIsProjectLoaderOpen(false)}
         onProjectSelect={handleLoadProject}
+        onProjectDeleted={(id) => {
+          // The work on this device stays; saving it again creates a new cloud project.
+          if (id === projectId) rememberCloud(null);
+          toast({ title: 'Project deleted', description: 'Removed from the cloud, with its photos.' });
+        }}
       />
     </div>
   );

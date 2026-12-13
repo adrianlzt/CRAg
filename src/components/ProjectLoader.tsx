@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Button } from './ui/button';
-import { X, Folder, ChevronRight } from 'lucide-react';
-import { listProjects } from '../lib/api';
+import { X, Folder, ChevronRight, Trash2 } from 'lucide-react';
+import { listProjects, deleteProject } from '../lib/api';
+import { getUser } from '../lib/auth';
 
 interface ProjectSummary {
   id: string;
@@ -16,12 +17,35 @@ interface ProjectLoaderProps {
   isOpen: boolean;
   onClose: () => void;
   onProjectSelect: (projectId: string) => void;
+  /** Called after a project is deleted from the cloud. */
+  onProjectDeleted?: (projectId: string) => void;
 }
 
-export const ProjectLoader: React.FC<ProjectLoaderProps> = ({ isOpen, onClose, onProjectSelect }) => {
+export const ProjectLoader: React.FC<ProjectLoaderProps> = ({ isOpen, onClose, onProjectSelect, onProjectDeleted }) => {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
+
+  const handleDelete = async (e: React.MouseEvent, project: ProjectSummary) => {
+    e.stopPropagation();
+    if (!getUser()) {
+      setError('Sign in with your 8a.nu account to delete projects.');
+      return;
+    }
+    if (!window.confirm(`Delete «${project.name}» from the cloud, with its photos? This can't be undone.`)) return;
+    setDeleting(project.id);
+    setError(null);
+    try {
+      await deleteProject(project.id);
+      setProjects(list => list.filter(p => p.id !== project.id));
+      onProjectDeleted?.(project.id);
+    } catch (err) {
+      setError((err as Error).message || 'Failed to delete the project.');
+    } finally {
+      setDeleting(null);
+    }
+  };
 
   useEffect(() => {
     if (isOpen) {
@@ -89,7 +113,19 @@ export const ProjectLoader: React.FC<ProjectLoaderProps> = ({ isOpen, onClose, o
                     </p>
                   </div>
                 </div>
-                <ChevronRight className="h-5 w-5 text-slate-500" />
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    title="Delete project"
+                    aria-label={`Delete ${project.name}`}
+                    disabled={deleting === project.id}
+                    onClick={(e) => handleDelete(e, project)}
+                    className="rounded-md p-2 text-slate-500 hover:bg-red-500/20 hover:text-red-400 disabled:opacity-40"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                  <ChevronRight className="h-5 w-5 text-slate-500" />
+                </div>
               </div>
             ))
           ) : (

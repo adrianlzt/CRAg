@@ -589,5 +589,30 @@ async def update_project(
     return to_project(project_db, user)
 
 
+@app.delete("/api/projects/{project_id}", status_code=204)
+async def delete_project(
+    project_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_user),
+):
+    """Delete a project with its photos. Only its owner; one without an owner, any signed-in user (as with saving)."""
+    result = await db.execute(select(ProjectDB).where(ProjectDB.id == project_id))
+    project_db = result.scalar_one_or_none()
+    if not project_db:
+        raise HTTPException(status_code=404, detail="Project not found.")
+    if project_db.owner is not None and project_db.owner != user.slug:
+        raise HTTPException(status_code=403, detail="This project belongs to another user.")
+    files = [UPLOAD_DIR / Path(p.url).name for p in project_db.photos if p.url]
+    await db.delete(project_db)
+    await db.commit()
+    # The files go once the project is gone for sure.
+    for path in files:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as e:
+            logger.error(f"Error deleting file {path}: {e}")
+    logger.info(f"Project {project_id} deleted by {user.slug} ({len(files)} photos)")
+
+
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=8000)
