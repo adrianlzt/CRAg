@@ -15,6 +15,7 @@ import { get, set, del } from 'idb-keyval';
 import { useAppState } from './hooks/useAppState';
 import { exportAsImage } from './lib/image-export';
 import { saveProject, getProject, ApiError } from './lib/api';
+import { useToast } from './hooks/use-toast';
 import { consumeTokenFromUrl, getUser, signIn, signOut, CragUser } from './lib/auth';
 import { Photo, Annotation, HoldType } from './types';
 import './index.css';
@@ -36,6 +37,18 @@ function setUrlProject(id: string | null) {
 
 consumeTokenFromUrl();
 
+// Where a save to the cloud is: sending the photos (with how much is left) or waiting for the server and the reload.
+type SaveProgress = { percent: number; label: string };
+
+function timeLeft(seconds: number) {
+  if (seconds < 60) return `about ${Math.max(1, Math.round(seconds / 5) * 5)} s left`;
+  return `about ${Math.round(seconds / 60)} min left`;
+}
+
+function megabytes(bytes: number) {
+  return `${(bytes / 1e6).toFixed(bytes < 1e7 ? 1 : 0)} MB`;
+}
+
 function App() {
   const {
     state,
@@ -54,9 +67,7 @@ function App() {
     handleNewProject,
   } = useAppState();
 
-  const toast = ({ title, description }: { title: string; description?: string; variant?: string }) => {
-    window.alert(`${title}${description ? `\n${description}` : ''}`);
-  };
+  const { toast } = useToast();
   const sidebarRef = useRef<HTMLDivElement>(null);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isProjectLoaderOpen, setIsProjectLoaderOpen] = useState(false);
@@ -65,6 +76,7 @@ function App() {
   const [cloudOwner, setCloudOwner] = useState<string | null>(null);
   const [user, setUser] = useState<CragUser | null>(() => getUser());
   const [isSaving, setIsSaving] = useState(false);
+  const [saveProgress, setSaveProgress] = useState<SaveProgress | null>(null);
   const startedRef = useRef(false);
 
   const rememberCloud = useCallback((meta: CloudMeta | null) => {
@@ -144,6 +156,7 @@ function App() {
     if (foreign && !window.confirm('This project belongs to another user. Save your own copy?')) return;
     const makePublic = foreign ? false : (publicOverride ?? isPublic);
     setIsSaving(true);
+    setSaveProgress({ percent: 0, label: 'Preparing…' });
     try {
       const processedPhotos = await Promise.all(state.photos.map(async (photo) => {
         // A copy uploads every photo again.
@@ -162,7 +175,21 @@ function App() {
       }));
       const stateToSave = { ...state, photos: processedPhotos };
 
-      const savedProject = await saveProject(stateToSave, foreign ? null : projectId, makePublic);
+      const startedAt = Date.now();
+      const savedProject = await saveProject(stateToSave, foreign ? null : projectId, makePublic, ({ loaded, total }) => {
+        if (loaded >= total) {
+          setSaveProgress({ percent: 100, label: 'Uploaded. Finishing…' });
+          return;
+        }
+        const elapsed = (Date.now() - startedAt) / 1000;
+        // The first second says little about the speed of the connection.
+        const eta = elapsed > 1 && loaded > 0 ? ` · ${timeLeft((total - loaded) * elapsed / loaded)}` : '';
+        setSaveProgress({
+          percent: Math.round(loaded / total * 100),
+          label: `Uploading ${megabytes(loaded)} of ${megabytes(total)}${eta}`,
+        });
+      });
+      setSaveProgress({ percent: 100, label: 'Uploaded. Finishing…' });
       await loadProjectDataIntoState(savedProject);
       toast({
         title: "Project Saved",
@@ -183,6 +210,7 @@ function App() {
       }
     } finally {
       setIsSaving(false);
+      setSaveProgress(null);
     }
   };
 
@@ -375,6 +403,20 @@ function App() {
                 >
                   <Save className="mr-2 h-4 w-4" /> {isSaving ? 'Saving…' : isForeign ? 'Save as my copy' : 'Save Project'}
                 </Button>
+                {saveProgress && (
+                  <div role="status" aria-live="polite">
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-slate-700">
+                      <div
+                        className="h-full rounded-full bg-orange-500 transition-all duration-300"
+                        style={{ width: `${Math.max(saveProgress.percent, 3)}%` }}
+                      />
+                    </div>
+                    <p className="mt-1 text-xs text-slate-400">
+                      {saveProgress.label}
+                      {saveProgress.percent > 0 && saveProgress.percent < 100 ? ` (${saveProgress.percent}%)` : ''}
+                    </p>
+                  </div>
+                )}
                 <Button
                   variant="secondary"
                   onClick={() => setIsProjectLoaderOpen(true)}

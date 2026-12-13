@@ -4,6 +4,7 @@ import * as Sentry from '@sentry/react'
 import { ErrorBoundary } from './components/ErrorBoundary.tsx'
 import './index.css'
 import App from './App.tsx'
+import { Toaster } from './components/ui/toaster'
 
 Sentry.init({
   dsn: 'https://c7eb440efc00a669629754cf2b4994d8@o4509588912668672.ingest.de.sentry.io/4509588919156816',
@@ -31,6 +32,7 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ErrorBoundary>
       <App />
+      <Toaster />
     </ErrorBoundary>
   </StrictMode>,
 )

@@ -23,6 +23,30 @@ async function request(url: string, init: RequestInit, fallback: string) {
   return response.json();
 }
 
+export type UploadProgress = { loaded: number; total: number };
+
+// Like request(), for a body whose upload is worth watching: fetch() doesn't tell how much has been sent.
+function upload(url: string, method: string, body: FormData, fallback: string, onProgress?: (p: UploadProgress) => void) {
+  const sent = authHeaders();
+  return new Promise<any>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(method, url);
+    Object.entries(sent).forEach(([k, v]) => xhr.setRequestHeader(k, v as string));
+    if (onProgress) {
+      xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress({ loaded: e.loaded, total: e.total }); };
+    }
+    xhr.onload = () => {
+      let data: any = {};
+      try { data = JSON.parse(xhr.responseText); } catch { /* not JSON */ }
+      if (xhr.status >= 200 && xhr.status < 300) return resolve(data);
+      if (xhr.status === 401 && sent.Authorization) signOut();
+      reject(new ApiError(data.detail || data.message || fallback, xhr.status));
+    };
+    xhr.onerror = () => reject(new ApiError('Network error: check your connection and try again.', 0));
+    xhr.send(body);
+  });
+}
+
 export async function listProjects() {
   return request(`${API_URL}/projects`, {}, 'Failed to fetch projects');
 }
@@ -39,7 +63,12 @@ type ProjectPayload = {
   annotations: Annotation[];
 };
 
-export async function saveProject(state: AppState, projectId: string | null, isPublic = false) {
+export async function saveProject(
+  state: AppState,
+  projectId: string | null,
+  isPublic = false,
+  onProgress?: (p: UploadProgress) => void,
+) {
   const formData = new FormData();
 
   const newPhotos: Photo[] = [];
@@ -78,5 +107,5 @@ export async function saveProject(state: AppState, projectId: string | null, isP
     : `${API_URL}/projects`;
   const method = projectId ? 'PUT' : 'POST';
 
-  return request(url, { method, body: formData }, 'Failed to save project');
+  return upload(url, method, formData, 'Failed to save project', onProgress);
 }
